@@ -18,12 +18,12 @@ _feed_cache = {"urls": None, "hosts": None, "fetched_at": 0.0}
 FEED_TTL = 30 * 60  # секунд
 
 def _load_phish_feed():
-    """Загружает и кэширует фид фишинговых URL OpenPhish."""
+    """Загружает и кэширует фид фишинговых URL OpenPhish (короткий таймаут)."""
     now = time.time()
     if _feed_cache["urls"] is not None and now - _feed_cache["fetched_at"] < FEED_TTL:
         return True
     try:
-        resp = http_client.get(PHISH_FEED_URL, timeout=10,
+        resp = http_client.get(PHISH_FEED_URL, timeout=4,
                                headers={"User-Agent": "PhishGuard Analyzer"})
         if resp.status_code != 200:
             return False
@@ -76,10 +76,22 @@ def health_check():
 
 @app.post("/api/analyze")
 def analyze(req: URLRequest):
+    raw = (req.url or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Введите URL для анализа")
     try:
-        report = analyze_url(req.url)
-        # Обогащаем отчёт проверкой внешней базы репутации (не трогая analyzer.py)
-        report["reputation"] = check_reputation(normalize_url(req.url))
+        # Анализ и загрузка фида идут параллельно: общее время ≈ max, а не сумма.
+        # Первый запрос всё равно может занять ~5 c (фид + сеть сайта), дальше — кэш.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_report = pool.submit(analyze_url, req.url)
+            fut_feed = pool.submit(_load_phish_feed)
+            report = fut_report.result(timeout=25)
+            feed_ok = fut_feed.result(timeout=10)
+        if feed_ok:
+            report["reputation"] = check_reputation(normalize_url(req.url))
+        else:
+            report["reputation"] = {"source": "OpenPhish", "available": False, "listed": None}
         return report
     except HTTPException:
         raise

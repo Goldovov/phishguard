@@ -12,6 +12,176 @@ STOP_WORDS = [
     "wallet", "ebayisapi", "webscr", "service", "security"
 ]
 
+def _resolve_is_private(hostname: str) -> bool:
+    """Быстрая проверка SSRF по IP-литералу (без DNS — не блокирует поток).
+
+    Домены считаем внешними и проверяем с короткими таймаутами ниже.
+    Этого достаточно для учебного проекта; DNS-rebinding вне скоупа.
+    """
+    if not hostname:
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname.strip("[]"))
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+    except ValueError:
+        return False
+
+TLS_TIMEOUT = 3.0
+HTTP_TIMEOUT = (3.0, 4.0)
+
+
+def _check_tls(hostname: str):
+    """TLS-проверка с коротким таймаутом. Возвращает (checks, score, recos)."""
+    checks, recos, score = [], [], 0
+    try:
+        context = ssl.create_default_context()
+        with socket.create_connection((hostname, 443), timeout=TLS_TIMEOUT) as sock:
+            with context.wrap_socket(sock, server_hostname=hostname) as ssock:
+                cert = ssock.getpeercert()
+                not_after = cert.get('notAfter')
+                if not_after:
+                    expire_date = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                    if expire_date < datetime.now(timezone.utc):
+                        checks.append({
+                            "category": "SSL/TLS",
+                            "name": "Валидность TLS-сертификата",
+                            "status": "FAIL",
+                            "message": f"TLS-сертификат просрочен ({not_after}).",
+                            "impact": 30
+                        })
+                        score += 30
+                        recos.append("Срок действия сертификата истек, велик риск фишинга или компрометации.")
+                    else:
+                        checks.append({
+                            "category": "SSL/TLS",
+                            "name": "Валидность TLS-сертификата",
+                            "status": "PASS",
+                            "message": f"TLS-сертификат действителен до {not_after}.",
+                            "impact": 0
+                        })
+                issuer = dict(x[0] for x in cert.get('issuer', []))
+                common_name = issuer.get('commonName', 'Unknown')
+                checks.append({
+                    "category": "SSL/TLS",
+                    "name": "Издатель сертификата",
+                    "status": "INFO",
+                    "message": f"Центр сертификации: {common_name}",
+                    "impact": 0
+                })
+    except socket.gaierror:
+        checks.append({
+            "category": "SSL/TLS",
+            "name": "Проверка TLS-сертификата",
+            "status": "WARN",
+            "message": "Не удалось разрешить доменное имя (DNS lookup failed или сайт недоступен).",
+            "impact": 10
+        })
+        score += 10
+    except ssl.SSLError as se:
+        checks.append({
+            "category": "SSL/TLS",
+            "name": "Валидность TLS-сертификата",
+            "status": "FAIL",
+            "message": f"Ошибка SSL-сертификата: {str(se)}",
+            "impact": 25
+        })
+        score += 25
+        recos.append("Проблемы с TLS-сертификатом: соединение не является доверенным.")
+    except (socket.timeout, TimeoutError):
+        checks.append({
+            "category": "SSL/TLS",
+            "name": "Проверка TLS-сертификата",
+            "status": "WARN",
+            "message": f"TLS-рукопожатие не уложилось в {TLS_TIMEOUT} c — сервер молчит.",
+            "impact": 5
+        })
+    except Exception as ex:
+        checks.append({
+            "category": "SSL/TLS",
+            "name": "Проверка TLS-сертификата",
+            "status": "WARN",
+            "message": f"Не удалось проверить сертификат: {str(ex)}",
+            "impact": 5
+        })
+    return checks, score, recos
+
+
+def _fetch_http(target_url: str):
+    """HTTP-проверка (редиректы + заголовки) с коротким таймаутом."""
+    checks, recos, score = [], [], 0
+    try:
+        headers_to_check = {
+            "Strict-Transport-Security": "HSTS",
+            "Content-Security-Policy": "CSP",
+            "X-Frame-Options": "X-Frame-Options",
+            "X-Content-Type-Options": "X-Content-Type-Options"
+        }
+        response = requests.get(target_url, timeout=HTTP_TIMEOUT, allow_redirects=True,
+                                headers={"User-Agent": "Mozilla/5.0 PhishGuard Analyzer"})
+        if len(response.history) > 0:
+            redirect_chain = " -> ".join([r.url for r in response.history] + [response.url])
+            checks.append({
+                "category": "Network",
+                "name": "Цепочка редиректов",
+                "status": "WARN",
+                "message": f"Обнаружены редиректоры ({len(response.history)} перенаправлений): {redirect_chain}",
+                "impact": 15
+            })
+            score += 15
+            recos.append("Многократные редиректоры часто скрывают конечный фишинговый адрес.")
+        else:
+            checks.append({
+                "category": "Network",
+                "name": "Цепочка редиректов",
+                "status": "PASS",
+                "message": "Редиректы отсутствуют.",
+                "impact": 0
+            })
+        missing_headers = [h for h in headers_to_check if h not in response.headers]
+        if len(missing_headers) > 2:
+            checks.append({
+                "category": "Security Headers",
+                "name": "Заголовки безопасности HTTP",
+                "status": "WARN",
+                "message": f"Отсутствуют важные заголовки безопасности: {', '.join(missing_headers)}",
+                "impact": 10
+            })
+            score += 10
+        else:
+            checks.append({
+                "category": "Security Headers",
+                "name": "Заголовки безопасности HTTP",
+                "status": "PASS",
+                "message": "Большинство ключевых заголовков безопасности присутствуют.",
+                "impact": 0
+            })
+    except requests.exceptions.Timeout:
+        checks.append({
+            "category": "Network",
+            "name": "Доступность ресурса",
+            "status": "WARN",
+            "message": "Превышено время ожидания ответа от сервера (Timeout).",
+            "impact": 5
+        })
+    except requests.exceptions.ConnectionError:
+        checks.append({
+            "category": "Network",
+            "name": "Доступность ресурса",
+            "status": "WARN",
+            "message": "Не удалось установить соединение с сервером (сайт выключен или домен не существует).",
+            "impact": 10
+        })
+        score += 10
+    except Exception as rex:
+        checks.append({
+            "category": "Network",
+            "name": "Сетевой запрос",
+            "status": "WARN",
+            "message": f"Не удалось выполнить HTTP-запрос: {str(rex)}",
+            "impact": 5
+        })
+    return checks, score, recos
+
 def analyze_url(url: str) -> Dict[str, Any]:
     """
     Analyzes a URL for potential phishing indicators, SSL validity, 
@@ -106,8 +276,8 @@ def analyze_url(url: str) -> Dict[str, Any]:
         })
 
     # 3. Heuristics check
-    # 3.1 @ symbol check
-    if "@" in netloc or "@" in target_url:
+    # 3.1 @ symbol check (смотрим весь URL: hostname уже без userinfo)
+    if "@" in target_url:
         results["checks"].append({
             "category": "Heuristics",
             "name": "Символ '@' в URL",
@@ -190,156 +360,104 @@ def analyze_url(url: str) -> Dict[str, Any]:
             "impact": 0
         })
 
-        # Check TLS Certificate via socket & ssl
-        if hostname:
-            try:
-                context = ssl.create_default_context()
-                with socket.create_connection((hostname, 443), timeout=4) as sock:
-                    with context.wrap_socket(sock, server_hostname=hostname) as ssock:
-                        cert = ssock.getpeercert()
-                        
-                        # Verify expiration date
-                        not_after = cert.get('notAfter')
-                        if not_after:
-                            expire_date = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z")
-                            if expire_date < datetime.now(timezone.utc).replace(tzinfo=None):
-                                results["checks"].append({
-                                    "category": "SSL/TLS",
-                                    "name": "Валидность TLS-сертификата",
-                                    "status": "FAIL",
-                                    "message": f"TLS-сертификат просрочен ({not_after}).",
-                                    "impact": 30
-                                })
-                                results["risk_score"] += 30
-                                results["recommendations"].append("Срок действия сертификата истек, велик риск фишинга или компрометации.")
-                            else:
-                                results["checks"].append({
-                                    "category": "SSL/TLS",
-                                    "name": "Валидность TLS-сертификата",
-                                    "status": "PASS",
-                                    "message": f"TLS-сертификат действителен до {not_after}.",
-                                    "impact": 0
-                                })
-                        
-                        # Issuer info
-                        issuer = dict(x[0] for x in cert.get('issuer', []))
-                        common_name = issuer.get('commonName', 'Unknown')
-                        results["checks"].append({
-                            "category": "SSL/TLS",
-                            "name": "Издатель сертификата",
-                            "status": "INFO",
-                            "message": f"Центр сертификации: {common_name}",
-                            "impact": 0
-                        })
-            except socket.gaierror:
-                results["checks"].append({
-                    "category": "SSL/TLS",
-                    "name": "Проверка TLS-сертификата",
-                    "status": "WARN",
-                    "message": "Не удалось разрешить доменное имя (DNS lookup failed или сайт недоступен).",
-                    "impact": 10
-                })
-                results["risk_score"] += 10
-            except ssl.SSLError as se:
-                results["checks"].append({
-                    "category": "SSL/TLS",
-                    "name": "Валидность TLS-сертификата",
-                    "status": "FAIL",
-                    "message": f"Ошибка SSL-сертификата: {str(se)}",
-                    "impact": 25
-                })
-                results["risk_score"] += 25
-                results["recommendations"].append("Проблемы с TLS-сертификатом: соединение не является доверенным.")
-            except Exception as ex:
-                results["checks"].append({
-                    "category": "SSL/TLS",
-                    "name": "Проверка TLS-сертификата",
-                    "status": "WARN",
-                    "message": f"Не удалось проверить сертификат: {str(ex)}",
-                    "impact": 5
-                })
-
-    # 5. Requests: Redirects & Security Headers
+    # 4-5. Сетевые проверки (TLS + HTTP) — параллельно, чтобы не висело.
+    # Для несуществующих доменов каждая упирается в свой короткий таймаут,
+    # общее время ≈ max, а не сумма.
+    is_private = _resolve_is_private(hostname)
+    tls_future, http_future = None, None
     try:
-        headers_to_check = {
-            "Strict-Transport-Security": "HSTS",
-            "Content-Security-Policy": "CSP",
-            "X-Frame-Options": "X-Frame-Options",
-            "X-Content-Type-Options": "X-Content-Type-Options"
-        }
-        
-        response = requests.get(target_url, timeout=5, allow_redirects=True, headers={"User-Agent": "Mozilla/5.0 PhishGuard Analyzer"})
-        
-        # Check redirects
-        if len(response.history) > 0:
-            redirect_chain = " -> ".join([r.url for r in response.history] + [response.url])
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=2)
+        if is_https and hostname and not is_private:
+            tls_future = pool.submit(_check_tls, hostname)
+        if not is_private:
+            tls_http_url = target_url
+            http_future = pool.submit(_fetch_http, tls_http_url)
+    except Exception:
+        pool = None
+
+    if is_private:
+        results["checks"].append({
+            "category": "Network",
+            "name": "Доступность ресурса",
+            "status": "WARN",
+            "message": "Приватный/локальный адрес — внешний HTTP-запрос пропущен из соображений безопасности (SSRF-защита). Оценка по эвристикам.",
+            "impact": 0
+        })
+        if is_https and hostname:
             results["checks"].append({
-                "category": "Network",
-                "name": "Цепочка редиректов",
+                "category": "SSL/TLS",
+                "name": "Проверка TLS-сертификата",
                 "status": "WARN",
-                "message": f"Обнаружены редиректоры ({len(response.history)} перенаправлений): {redirect_chain}",
-                "impact": 15
-            })
-            results["risk_score"] += 15
-            results["recommendations"].append("Многократные редиректоры часто скрывают конечный фишинговый адрес.")
-        else:
-            results["checks"].append({
-                "category": "Network",
-                "name": "Цепочка редиректов",
-                "status": "PASS",
-                "message": "Редиректы отсутствуют.",
+                "message": "Приватный/локальный адрес — TLS-проверка пропущена (SSRF-защита).",
                 "impact": 0
             })
 
-        # Check Security Headers
-        missing_headers = []
-        for header_name in headers_to_check.keys():
-            if header_name not in response.headers:
-                missing_headers.append(header_name)
+    import time as _time
+    _net_start = _time.monotonic()
 
-        if len(missing_headers) > 2:
+    if tls_future is not None:
+        try:
+            tls_checks, tls_score, tls_recos = tls_future.result(timeout=5)
+            results["checks"].extend(tls_checks)
+            results["risk_score"] += tls_score
+            results["recommendations"].extend(tls_recos)
+        except TimeoutError:
             results["checks"].append({
-                "category": "Security Headers",
-                "name": "Заголовки безопасности HTTP",
+                "category": "SSL/TLS",
+                "name": "Проверка TLS-сертификата",
                 "status": "WARN",
-                "message": f"Отсутствуют важные заголовки безопасности: {', '.join(missing_headers)}",
+                "message": "Сервер не ответил за 5 c — TLS-проверка пропущена, оценка по остальным признакам.",
+                "impact": 5
+            })
+        except Exception as ex:
+            results["checks"].append({
+                "category": "SSL/TLS",
+                "name": "Проверка TLS-сертификата",
+                "status": "WARN",
+                "message": f"Не удалось проверить сертификат: {str(ex)}",
+                "impact": 5
+            })
+    elif is_https and hostname and not is_private and pool is None:
+        tls_checks, tls_score, tls_recos = _check_tls(hostname)
+        results["checks"].extend(tls_checks)
+        results["risk_score"] += tls_score
+        results["recommendations"].extend(tls_recos)
+
+    if http_future is not None:
+        try:
+            _remain = max(1.0, 6.5 - (_time.monotonic() - _net_start))
+            http_checks, http_score, http_recos = http_future.result(timeout=_remain)
+            results["checks"].extend(http_checks)
+            results["risk_score"] += http_score
+            results["recommendations"].extend(http_recos)
+        except TimeoutError:
+            results["checks"].append({
+                "category": "Network",
+                "name": "Доступность ресурса",
+                "status": "WARN",
+                "message": "Сервер не ответил за ~6 c (мёртвый домен или фильтр) — HTTP-проверка пропущена, оценка по эвристикам.",
                 "impact": 10
             })
             results["risk_score"] += 10
-        else:
+        except Exception as rex:
             results["checks"].append({
-                "category": "Security Headers",
-                "name": "Заголовки безопасности HTTP",
-                "status": "PASS",
-                "message": "Большинство ключевых заголовков безопасности присутствуют.",
-                "impact": 0
+                "category": "Network",
+                "name": "Сетевой запрос",
+                "status": "WARN",
+                "message": f"Не удалось выполнить HTTP-запрос: {str(rex)}",
+                "impact": 5
             })
+    elif not is_private and pool is None:
+        http_checks, http_score, http_recos = _fetch_http(target_url)
+        results["checks"].extend(http_checks)
+        results["risk_score"] += http_score
+        results["recommendations"].extend(http_recos)
 
-    except requests.exceptions.Timeout:
-        results["checks"].append({
-            "category": "Network",
-            "name": "Доступность ресурса",
-            "status": "WARN",
-            "message": "Превышено время ожидания ответа от сервера (Timeout).",
-            "impact": 5
-        })
-    except requests.exceptions.ConnectionError:
-        results["checks"].append({
-            "category": "Network",
-            "name": "Доступность ресурса",
-            "status": "WARN",
-            "message": "Не удалось установить соединение с сервером (сайт выключен или заблокирован).",
-            "impact": 10
-        })
-        results["risk_score"] += 10
-    except Exception as rex:
-        results["checks"].append({
-            "category": "Network",
-            "name": "Сетевой запрос",
-            "status": "WARN",
-            "message": f"Не удалось выполнить HTTP-запрос: {str(rex)}",
-            "impact": 5
-        })
+    try:
+        pool.shutdown(wait=False)
+    except Exception:
+        pass
 
     # Cap risk score at 100
     results["risk_score"] = min(results["risk_score"], 100)
