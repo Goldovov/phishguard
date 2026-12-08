@@ -194,14 +194,14 @@
     <form id="analyzeForm" class="flex flex-col md:flex-row gap-3">
       <div class="relative flex-1 min-w-0">
         <label for="urlInput" class="sr-only">URL для проверки</label>
-        <input id="urlInput" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+        <input id="urlInput" name="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
           placeholder="https://example.com/login…" aria-describedby="urlHint"
           class="w-full pl-4 pr-16 py-2.5 rounded-lg border text-zinc-100 text-sm font-mono placeholder-zinc-400"
           style="border-color:var(--line)">
         <span class="absolute right-3 top-1/2 -translate-y-1/2 hidden sm:block" aria-hidden="true"><span class="kbd">Enter</span></span>
         <div id="urlHint" class="sr-only">Введите полный адрес, начиная с https://</div>
       </div>
-      <button id="submitBtn" type="submit" class="btn btn-primary px-6" aria-label="Проверить ссылку">
+      <button id="submitBtn" type="submit" class="btn btn-primary px-6" aria-label="Проверить ссылку" disabled>
         <i data-lucide="search" class="w-4 h-4" aria-hidden="true"></i><span id="submitLabel">Проверить</span>
       </button>
     </form>
@@ -325,7 +325,7 @@
       style="border-color:var(--line)"
       placeholder="https://www.wikipedia.org…"></textarea>
     <div class="mt-4 flex justify-end">
-      <button class="btn btn-primary" onclick="runCompare()">Сравнить</button>
+      <button id="compareBtn" class="btn btn-primary" onclick="runCompare()" disabled>Сравнить</button>
     </div>
   </div>
   <div id="compareLoader" class="hidden card h-32 loader-pulse"></div>
@@ -340,7 +340,7 @@
       <h1 class="text-xl font-semibold tracking-tight mb-1">История проверок</h1>
       <p class="text-sm text-zinc-400">Последние 20 проверок хранятся в вашем браузере.</p>
     </div>
-    <button class="btn btn-ghost text-[13px]" onclick="clearHistory()">Очистить</button>
+    <button id="clearHistoryBtn" class="btn btn-ghost text-[13px]" onclick="clearHistory()">Очистить</button>
   </div>
   <div id="historyList" class="space-y-2"></div>
 </section>
@@ -349,7 +349,7 @@
 
 <footer class="border-t mt-12 py-6 text-xs text-zinc-500" style="border-color:var(--line)">
   <div class="max-w-5xl mx-auto px-6 flex flex-wrap items-center justify-between gap-2">
-    <span><span translate="no">PhishGuard</span> · учебный проект, 1 курс</span>
+    <span>PhishGuard · демо</span>
     <span class="font-mono">FastAPI · <span translate="no">OpenPhish</span></span>
   </div>
 </footer>
@@ -385,6 +385,7 @@ function switchTab(id) {
 document.getElementById('analyzeForm').addEventListener('submit', e => { e.preventDefault(); runAnalysis(); });
 
 async function runAnalysis() {
+  if (!apiReady) { showToast('Нет связи с сервером — запустите python run_server.py'); pingHealth(); return; }
   const input = document.getElementById('urlInput');
   const url = input.value.trim();
   if (!url) { showToast('Введите URL для анализа'); input.focus(); return; }
@@ -480,7 +481,9 @@ function renderResults(report) {
   const filled = Math.round(score / 5);
   document.getElementById('segBar').innerHTML = Array.from({length: 20}, (_, i) =>
     '<i class="' + (i < filled ? segOn : '') + '"></i>').join('');
-  document.getElementById('verdictIcon').innerHTML = '<span class="font-mono font-semibold tnum" style="color:' + c.stroke + '">' + score + '</span>';
+  const vIcons = { 'Высокий':'shield-alert', 'Средний':'alert-triangle', 'Низкий':'shield-check' };
+  document.getElementById('verdictIcon').innerHTML = '<i data-lucide="' + (vIcons[level] || 'shield-check') + '" class="w-5 h-5" style="color:' + c.stroke + '"></i>';
+  lucide.createIcons();
   document.getElementById('metaDomain').textContent = parsed.hostname || parsed.netloc || 'прямой IP';
 
   document.getElementById('pScheme').textContent = parsed.scheme || '—';
@@ -502,10 +505,10 @@ function renderResults(report) {
     repBox.innerHTML = '<span class="plaque plaque-ok">Чисто</span><span>В базе OpenPhish не найден.</span>';
   }
 
-  const netCheck = (report.checks || []).find(k => k.name === 'Цепочка редиректов');
+  const netCheck = (report.checks || []).find(k => k.name === 'Цепочка перенаправлений');
   const chainBox = document.getElementById('redirectChain');
   const countBadge = document.getElementById('redirectCount');
-  if (netCheck && netCheck.status === 'WARN' && netCheck.message.includes('->')) {
+  if (netCheck && netCheck.status === 'Внимание' && netCheck.message.includes('->')) {
     const chain = netCheck.message.split('): ')[1] || '';
     const hops = chain.split(' -> ').map(hop => '<div>' + esc(hop) + '</div>');
     chainBox.innerHTML = hops.join('<div aria-hidden="true" class="text-zinc-300">↓</div>');
@@ -522,7 +525,7 @@ function renderResults(report) {
   const checks = report.checks || [];
   document.getElementById('checksCount').textContent = checks.length + ' проверок';
   grid.innerHTML = checks.map(k => {
-    const st = { PASS:['plaque-ok','check-ok'], FAIL:['plaque-bad','check-bad'], WARN:['plaque-warn','check-warn'] }[k.status] || ['plaque-info','check-info'];
+    const st = { 'ОК':['plaque-ok','check-ok'], 'Опасно':['plaque-bad','check-bad'], 'Внимание':['plaque-warn','check-warn'] }[k.status] || ['plaque-info','check-info'];
     return '<div class="card check-card p-4 ' + st[1] + '">'
       + '<div class="flex items-start justify-between gap-3 mb-1.5">'
       + '<div class="min-w-0"><div class="text-[11px] text-zinc-500 mb-0.5">' + esc(k.category) + '</div>'
@@ -533,17 +536,37 @@ function renderResults(report) {
 }
 
 async function runCompare() {
-  const urls = document.getElementById('compareInput').value.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 4);
-  if (!urls.length) { showToast('Введите хотя бы одну ссылку'); return; }
+  if (!apiReady) { showToast('Нет связи с сервером — запустите python run_server.py'); pingHealth(); return; }
+  const all = document.getElementById('compareInput').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!all.length) { showToast('Введите хотя бы одну ссылку'); return; }
+  const urls = all.slice(0, 4);
+  if (all.length > 4) showToast('Взяты первые 4 из ' + all.length + ' — лимит сравнения');
   const loader = document.getElementById('compareLoader');
   const box = document.getElementById('compareResults');
   loader.classList.remove('hidden'); box.classList.add('hidden');
   try {
-    const reports = await Promise.all(urls.map(u =>
-      fetch('/api/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:u}) })
-        .then(r => r.json()).catch(() => null)
-    ));
-    renderCompare(reports.filter(Boolean));
+    const out = new Array(urls.length).fill(null);
+    const failed = [];
+    await Promise.all(urls.map(async (u, i) => {
+      try {
+        const r = await fetch('/api/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:u}) });
+        if (!r.ok) {
+          let msg = 'ошибка сервера';
+          try { const j = await r.json(); if (j.detail) msg = j.detail; } catch {}
+          throw new Error(msg);
+        }
+        out[i] = await r.json();
+      } catch (e) {
+        failed.push(u + ' (' + e.message + ')');
+      }
+    }));
+    if (failed.length) showToast('Не удалось проверить: ' + failed.join('; '));
+    const reports = out.filter(Boolean);
+    if (!reports.length) {
+      document.getElementById('compareTableWrap').innerHTML = '<div class="p-8 text-center text-sm text-zinc-400">Ничего проверить не удалось — убедитесь, что сервер запущен, и поправьте ссылки.</div>';
+    } else {
+      renderCompare(reports);
+    }
     box.classList.remove('hidden');
   } catch (e) {
     showToast('Ошибка: ' + e.message);
@@ -558,7 +581,7 @@ function renderCompare(reports) {
   const rows = reports.map(r => {
     const c = scoreColors(r.risk_level);
     const get = name => { const k = (r.checks||[]).find(k => k.name === name); return k ? k.status : '—'; };
-    const dot = s => s === 'PASS' ? '<span class="plaque plaque-ok">Да</span>' : s === 'FAIL' ? '<span class="plaque plaque-bad">Нет</span>' : s === 'WARN' ? '<span class="plaque plaque-warn">!</span>' : '—';
+    const dot = s => s === 'ОК' ? '<span class="plaque plaque-ok">Да</span>' : s === 'Опасно' ? '<span class="plaque plaque-bad">Нет</span>' : s === 'Внимание' ? '<span class="plaque plaque-warn">!</span>' : '—';
     const isBest = r.risk_score === best;
     return '<tr class="border-t" style="border-color:var(--line)">'
       + '<td class="px-4 py-3 font-mono text-xs max-w-[220px] truncate" title="' + esc(r.url) + '">' + esc(r.url) + (isBest ? ' <span class="plaque plaque-ok ml-1">Лучший</span>' : '') + '</td>'
@@ -568,7 +591,7 @@ function renderCompare(reports) {
       + '<td class="px-4 py-3 text-center">' + dot(get('Использование IP-адреса')) + '</td>'
       + '<td class="px-4 py-3 text-center">' + dot(get("Символ '@' в URL")) + '</td>'
       + '<td class="px-4 py-3 text-center">' + dot(get('Ключевые слова риска')) + '</td>'
-      + '<td class="px-4 py-3 text-center">' + dot(get('Цепочка редиректов')) + '</td></tr>';
+      + '<td class="px-4 py-3 text-center">' + dot(get('Цепочка перенаправлений')) + '</td></tr>';
   }).join('');
   document.getElementById('compareTableWrap').innerHTML =
     '<table class="w-full text-sm"><thead><tr class="text-xs text-zinc-500 font-medium">'
@@ -586,10 +609,31 @@ function pushHistory(report) {
   list.unshift({ url: report.url, score: report.risk_score, level: report.risk_level, time: Date.now() });
   localStorage.setItem(HKEY, JSON.stringify(list.slice(0, 20)));
 }
+let armClear = false, armTimer = null;
 function clearHistory() {
-  if (!getHistory().length) return;
-  if (!confirm('Удалить историю проверок?')) return;
+  if (!getHistory().length) { showToast('История уже пуста'); return; }
+  const btn = document.getElementById('clearHistoryBtn');
+  if (!armClear) {
+    armClear = true;
+    btn.innerHTML = 'Точно удалить?';
+    btn.style.borderColor = 'rgba(248,113,113,.5)';
+    btn.style.color = '#F87171';
+    clearTimeout(armTimer);
+    armTimer = setTimeout(() => {
+      armClear = false;
+      btn.innerHTML = 'Очистить';
+      btn.style.borderColor = '';
+      btn.style.color = '';
+    }, 4000);
+    return;
+  }
+  clearTimeout(armTimer);
+  armClear = false;
+  btn.innerHTML = 'Очистить';
+  btn.style.borderColor = '';
+  btn.style.color = '';
   localStorage.removeItem(HKEY); renderHistory();
+  showToast('История очищена');
 }
 
 function renderHistory() {
@@ -645,11 +689,21 @@ function exportHTML() {
 
 function exportPDF() {
   if (!lastReport) return;
-  const w = window.open('', '_blank');
-  if (!w) { showToast('Разрешите всплывающие окна для экспорта'); return; }
-  w.document.write(buildReportHTML(lastReport));
-  w.document.close();
-  w.onload = () => setTimeout(() => w.print(), 400);
+  // Печать через скрытый iframe — window.open режут блокировщики всплывашек
+  let f = document.getElementById('printFrame');
+  if (!f) {
+    f = document.createElement('iframe');
+    f.id = 'printFrame';
+    f.setAttribute('title', 'Печать отчёта');
+    f.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0;';
+    document.body.appendChild(f);
+  }
+  const doc = f.contentDocument || f.contentWindow.document;
+  doc.open(); doc.write(buildReportHTML(lastReport)); doc.close();
+  setTimeout(() => {
+    try { f.contentWindow.focus(); f.contentWindow.print(); }
+    catch (e) { showToast('Не удалось открыть печать'); }
+  }, 400);
 }
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
@@ -665,13 +719,23 @@ function showToast(msg) {
   setTimeout(() => t.remove(), 3200);
 }
 
-document.getElementById('urlInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAnalysis(); });
-
-fetch('/health').then(r => {
+let apiReady = false;
+function pingResolve(r) {
   const dot = document.getElementById('apiDot'), txt = document.getElementById('apiStatus');
-  if (r.ok) { dot.classList.remove('off'); txt.textContent = 'API онлайн'; }
-  else { txt.textContent = 'API недоступен'; }
-}).catch(() => { document.getElementById('apiStatus').textContent = 'API недоступен'; });
+  const btn = document.getElementById('submitBtn'), cmp = document.getElementById('compareBtn');
+  if (r && r.ok) {
+    apiReady = true;
+    dot.classList.remove('off'); txt.textContent = 'API онлайн';
+    btn.disabled = false; if (cmp) cmp.disabled = false;
+  } else {
+    apiReady = false;
+    dot.classList.add('off'); txt.textContent = 'нет связи — запустите сервер (python run_server.py)';
+    btn.disabled = true; if (cmp) cmp.disabled = true;
+  }
+}
+function pingHealth() { if (!apiReady) fetch('/health', { cache: 'no-store' }).then(pingResolve).catch(() => pingResolve(null)); }
+pingHealth();
+setInterval(pingHealth, 5000);
 
 lucide.createIcons();
 </script>

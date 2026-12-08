@@ -45,7 +45,7 @@ def _check_tls(hostname: str):
                         checks.append({
                             "category": "SSL/TLS",
                             "name": "Валидность TLS-сертификата",
-                            "status": "FAIL",
+                            "status": "Опасно",
                             "message": f"TLS-сертификат просрочен ({not_after}).",
                             "impact": 30
                         })
@@ -55,7 +55,7 @@ def _check_tls(hostname: str):
                         checks.append({
                             "category": "SSL/TLS",
                             "name": "Валидность TLS-сертификата",
-                            "status": "PASS",
+                            "status": "ОК",
                             "message": f"TLS-сертификат действителен до {not_after}.",
                             "impact": 0
                         })
@@ -64,7 +64,7 @@ def _check_tls(hostname: str):
                 checks.append({
                     "category": "SSL/TLS",
                     "name": "Издатель сертификата",
-                    "status": "INFO",
+                    "status": "Инфо",
                     "message": f"Центр сертификации: {common_name}",
                     "impact": 0
                 })
@@ -72,7 +72,7 @@ def _check_tls(hostname: str):
         checks.append({
             "category": "SSL/TLS",
             "name": "Проверка TLS-сертификата",
-            "status": "WARN",
+            "status": "Внимание",
             "message": "Не удалось разрешить доменное имя (DNS lookup failed или сайт недоступен).",
             "impact": 10
         })
@@ -81,7 +81,7 @@ def _check_tls(hostname: str):
         checks.append({
             "category": "SSL/TLS",
             "name": "Валидность TLS-сертификата",
-            "status": "FAIL",
+            "status": "Опасно",
             "message": f"Ошибка SSL-сертификата: {str(se)}",
             "impact": 25
         })
@@ -91,7 +91,7 @@ def _check_tls(hostname: str):
         checks.append({
             "category": "SSL/TLS",
             "name": "Проверка TLS-сертификата",
-            "status": "WARN",
+            "status": "Внимание",
             "message": f"TLS-рукопожатие не уложилось в {TLS_TIMEOUT} c — сервер молчит.",
             "impact": 5
         })
@@ -99,7 +99,7 @@ def _check_tls(hostname: str):
         checks.append({
             "category": "SSL/TLS",
             "name": "Проверка TLS-сертификата",
-            "status": "WARN",
+            "status": "Внимание",
             "message": f"Не удалось проверить сертификат: {str(ex)}",
             "impact": 5
         })
@@ -121,62 +121,62 @@ def _fetch_http(target_url: str):
         if len(response.history) > 0:
             redirect_chain = " -> ".join([r.url for r in response.history] + [response.url])
             checks.append({
-                "category": "Network",
-                "name": "Цепочка редиректов",
-                "status": "WARN",
-                "message": f"Обнаружены редиректоры ({len(response.history)} перенаправлений): {redirect_chain}",
+                "category": "Сеть",
+                "name": "Цепочка перенаправлений",
+                "status": "Внимание",
+                "message": f"Обнаружены редиректы ({len(response.history)} перенаправлений): {redirect_chain}",
                 "impact": 15
             })
             score += 15
-            recos.append("Многократные редиректоры часто скрывают конечный фишинговый адрес.")
+            recos.append("Многократные редиректы часто скрывают конечный фишинговый адрес.")
         else:
             checks.append({
-                "category": "Network",
-                "name": "Цепочка редиректов",
-                "status": "PASS",
+                "category": "Сеть",
+                "name": "Цепочка перенаправлений",
+                "status": "ОК",
                 "message": "Редиректы отсутствуют.",
                 "impact": 0
             })
         missing_headers = [h for h in headers_to_check if h not in response.headers]
         if len(missing_headers) > 2:
             checks.append({
-                "category": "Security Headers",
+                "category": "Заголовки",
                 "name": "Заголовки безопасности HTTP",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": f"Отсутствуют важные заголовки безопасности: {', '.join(missing_headers)}",
                 "impact": 10
             })
             score += 10
         else:
             checks.append({
-                "category": "Security Headers",
+                "category": "Заголовки",
                 "name": "Заголовки безопасности HTTP",
-                "status": "PASS",
+                "status": "ОК",
                 "message": "Большинство ключевых заголовков безопасности присутствуют.",
                 "impact": 0
             })
     except requests.exceptions.Timeout:
         checks.append({
-            "category": "Network",
+            "category": "Сеть",
             "name": "Доступность ресурса",
-            "status": "WARN",
+            "status": "Внимание",
             "message": "Превышено время ожидания ответа от сервера (Timeout).",
             "impact": 5
         })
     except requests.exceptions.ConnectionError:
         checks.append({
-            "category": "Network",
+            "category": "Сеть",
             "name": "Доступность ресурса",
-            "status": "WARN",
+            "status": "Внимание",
             "message": "Не удалось установить соединение с сервером (сайт выключен или домен не существует).",
             "impact": 10
         })
         score += 10
     except Exception as rex:
         checks.append({
-            "category": "Network",
+            "category": "Сеть",
             "name": "Сетевой запрос",
-            "status": "WARN",
+            "status": "Внимание",
             "message": f"Не удалось выполнить HTTP-запрос: {str(rex)}",
             "impact": 5
         })
@@ -192,15 +192,15 @@ def analyze_url(url: str) -> Dict[str, Any]:
         "parsed": {},
         "checks": [],
         "risk_score": 0,  # 0-100 (higher = more risky)
-        "risk_level": "Low",
+        "risk_level": "Низкий",
         "recommendations": []
     }
 
     if not url or not isinstance(url, str):
         results["checks"].append({
-            "category": "Format",
-            "name": "URL Validity",
-            "status": "FAIL",
+            "category": "Формат",
+            "name": "Проверка URL",
+            "status": "Опасно",
             "message": "Пустой или некорректный URL.",
             "impact": 50
         })
@@ -227,17 +227,17 @@ def analyze_url(url: str) -> Dict[str, Any]:
             "hostname": parsed.hostname
         }
         results["checks"].append({
-            "category": "Format",
-            "name": "Парсинг URL (urllib)",
-            "status": "PASS",
+            "category": "Формат",
+            "name": "Разбор URL",
+            "status": "ОК",
             "message": f"Успешно разобран домен: {parsed.hostname or 'отсутствует'}",
             "impact": 0
         })
     except Exception as e:
         results["checks"].append({
-            "category": "Format",
-            "name": "Парсинг URL (urllib)",
-            "status": "FAIL",
+            "category": "Формат",
+            "name": "Разбор URL",
+            "status": "Опасно",
             "message": f"Ошибка разбора URL: {str(e)}",
             "impact": 40
         })
@@ -257,9 +257,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
         clean_host = hostname.strip("[]")
         ipaddress.ip_address(clean_host)
         results["checks"].append({
-            "category": "IP Check",
+            "category": "IP-адрес",
             "name": "Использование IP-адреса",
-            "status": "FAIL",
+            "status": "Опасно",
             "message": f"Вместо доменного имени используется прямой IP-адрес ({clean_host}), что типично для фишинга.",
             "impact": 35
         })
@@ -268,9 +268,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
         ip_check_passed = False
     except ValueError:
         results["checks"].append({
-            "category": "IP Check",
+            "category": "IP-адрес",
             "name": "Использование IP-адреса",
-            "status": "PASS",
+            "status": "ОК",
             "message": "Используется доменное имя, а не прямой IP-адрес.",
             "impact": 0
         })
@@ -279,9 +279,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
     # 3.1 @ symbol check (смотрим весь URL: hostname уже без userinfo)
     if "@" in target_url:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Символ '@' в URL",
-            "status": "FAIL",
+            "status": "Опасно",
             "message": "Обнаружен символ '@' в ссылке. Злоумышленники используют его для маскировки реального домена (Basic Auth Bypass).",
             "impact": 30
         })
@@ -289,9 +289,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
         results["recommendations"].append("Будьте предельно осторожны: символ '@' в ссылке часто скрывает истинный сервер назначения.")
     else:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Символ '@' в URL",
-            "status": "PASS",
+            "status": "ОК",
             "message": "Символ '@' в адресе не обнаружен.",
             "impact": 0
         })
@@ -300,9 +300,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
     url_length = len(target_url)
     if url_length > 75:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Длина URL",
-            "status": "WARN",
+            "status": "Внимание",
             "message": f"URL имеет подозрительную длину ({url_length} символов > 75). Длинные ссылки часто используются для сокрытия вредоносных путей.",
             "impact": 15
         })
@@ -310,9 +310,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
         results["recommendations"].append("Проверьте реальный путь ссылки, длинные URL могут маскировать редиректы.")
     else:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Длина URL",
-            "status": "PASS",
+            "status": "ОК",
             "message": f"Длина URL в пределах нормы ({url_length} символов).",
             "impact": 0
         })
@@ -322,9 +322,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
     found_stop_words = [word for word in STOP_WORDS if word in full_url_lower]
     if found_stop_words:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Ключевые слова риска",
-            "status": "WARN",
+            "status": "Внимание",
             "message": f"Найдены потенциально фишинговые стоп-слова: {', '.join(set(found_stop_words))}.",
             "impact": 20
         })
@@ -332,9 +332,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
         results["recommendations"].append("Стоп-слова (login, bank, verify и др.) часто применяются в поддельных формах авторизации.")
     else:
         results["checks"].append({
-            "category": "Heuristics",
+            "category": "Эвристики",
             "name": "Ключевые слова риска",
-            "status": "PASS",
+            "status": "ОК",
             "message": "Подозрительных стоп-слова в URL не обнаружено.",
             "impact": 0
         })
@@ -345,7 +345,7 @@ def analyze_url(url: str) -> Dict[str, Any]:
         results["checks"].append({
             "category": "SSL/TLS",
             "name": "Протокол HTTPS",
-            "status": "FAIL",
+            "status": "Опасно",
             "message": "Сайт использует незащищенный протокол HTTP. Передаваемые данные могут быть перехвачены.",
             "impact": 25
         })
@@ -355,7 +355,7 @@ def analyze_url(url: str) -> Dict[str, Any]:
         results["checks"].append({
             "category": "SSL/TLS",
             "name": "Протокол HTTPS",
-            "status": "PASS",
+            "status": "ОК",
             "message": "Используется безопасный протокол HTTPS.",
             "impact": 0
         })
@@ -378,9 +378,9 @@ def analyze_url(url: str) -> Dict[str, Any]:
 
     if is_private:
         results["checks"].append({
-            "category": "Network",
+            "category": "Сеть",
             "name": "Доступность ресурса",
-            "status": "WARN",
+            "status": "Внимание",
             "message": "Приватный/локальный адрес — внешний HTTP-запрос пропущен из соображений безопасности (SSRF-защита). Оценка по эвристикам.",
             "impact": 0
         })
@@ -388,7 +388,7 @@ def analyze_url(url: str) -> Dict[str, Any]:
             results["checks"].append({
                 "category": "SSL/TLS",
                 "name": "Проверка TLS-сертификата",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": "Приватный/локальный адрес — TLS-проверка пропущена (SSRF-защита).",
                 "impact": 0
             })
@@ -406,7 +406,7 @@ def analyze_url(url: str) -> Dict[str, Any]:
             results["checks"].append({
                 "category": "SSL/TLS",
                 "name": "Проверка TLS-сертификата",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": "Сервер не ответил за 5 c — TLS-проверка пропущена, оценка по остальным признакам.",
                 "impact": 5
             })
@@ -414,7 +414,7 @@ def analyze_url(url: str) -> Dict[str, Any]:
             results["checks"].append({
                 "category": "SSL/TLS",
                 "name": "Проверка TLS-сертификата",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": f"Не удалось проверить сертификат: {str(ex)}",
                 "impact": 5
             })
@@ -433,18 +433,18 @@ def analyze_url(url: str) -> Dict[str, Any]:
             results["recommendations"].extend(http_recos)
         except TimeoutError:
             results["checks"].append({
-                "category": "Network",
+                "category": "Сеть",
                 "name": "Доступность ресурса",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": "Сервер не ответил за ~6 c (мёртвый домен или фильтр) — HTTP-проверка пропущена, оценка по эвристикам.",
                 "impact": 10
             })
             results["risk_score"] += 10
         except Exception as rex:
             results["checks"].append({
-                "category": "Network",
+                "category": "Сеть",
                 "name": "Сетевой запрос",
-                "status": "WARN",
+                "status": "Внимание",
                 "message": f"Не удалось выполнить HTTP-запрос: {str(rex)}",
                 "impact": 5
             })
