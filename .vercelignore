@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+.env
+.agents/
+tools/
+projects/
+presentation/
+docs/
+AGENTS.md
+test_analyzer.py
+run_tests.py
+run_server.py
+README.md
